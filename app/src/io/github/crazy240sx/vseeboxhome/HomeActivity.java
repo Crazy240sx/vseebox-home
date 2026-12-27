@@ -2,6 +2,7 @@ package io.github.crazy240sx.vseeboxhome;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -81,7 +82,7 @@ public final class HomeActivity extends Activity {
         long now = System.currentTimeMillis();
         if (Math.abs(now - lastCheck) > CHECK_EVERY_MS) {
             lastCheck = now;
-            background.execute(this::checkWeb);
+            background.execute(() -> checkWeb(false));
         }
     }
 
@@ -133,11 +134,13 @@ public final class HomeActivity extends Activity {
         return o;
     }
 
-    private void checkWeb() {
+    private void checkWeb(boolean manual) {
+        boolean reached = false;
         try {
             String json = Web.text(Web.CONFIG_URL);
             JSONObject fresh = parseConfig(json);
             prefs.edit().putString("config", json).apply();
+            reached = true;
             runOnUiThread(() -> {
                 boolean changed = !fresh.toString().equals(config.toString());
                 config = fresh;
@@ -153,10 +156,17 @@ public final class HomeActivity extends Activity {
                 runOnUiThread(() -> {
                     update = v;
                     render();
+                    if (manual) toast("Update found. Press Install update");
                 });
+                return;
             }
         } catch (Exception ignored) {
             // Try again at the next check.
+        }
+        if (manual) {
+            String result = reached ? "Layout is current and no new app version was found"
+                    : "Could not reach the update page";
+            runOnUiThread(() -> toast(result));
         }
     }
 
@@ -205,15 +215,12 @@ public final class HomeActivity extends Activity {
         return list;
     }
 
-    /** An entry is one or more names split by "|": package names, or parts of the label on the box. */
+    /**
+     * An entry is a package name or the full label, ignoring case, spaces and punctuation.
+     * Partial labels must not match: "HeatLive Backup" is a different app from "HeatLive".
+     */
     private static boolean matches(String entry, App a) {
-        String label = plain(a.label);
-        for (String name : entry.split("\\|")) {
-            if (name.trim().equals(a.component.getPackageName())) return true;
-            String wanted = plain(name);
-            if (!wanted.isEmpty() && label.contains(wanted)) return true;
-        }
-        return false;
+        return entry.equals(a.component.getPackageName()) || plain(entry).equals(plain(a.label));
     }
 
     private static String plain(String s) {
@@ -339,12 +346,27 @@ public final class HomeActivity extends Activity {
         return m.availMem / (1024 * 1024);
     }
 
-    /** Android 14 stopped letting one app close another, so there we open the system app list. */
+    private float memoryUsed() {
+        ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+        getSystemService(ActivityManager.class).getMemoryInfo(m);
+        return m.totalMem <= 0 ? 0 : 1f - (float) m.availMem / m.totalMem;
+    }
+
+    /** Android 14 stopped letting one app close another, so there we offer the other ways. */
     private void cleanMemory() {
         long before = freeMb();
         if (Build.VERSION.SDK_INT >= 34) {
-            toast(before + " MB free. Pick an app and choose Force stop to close it");
-            open(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+            new AlertDialog.Builder(this)
+                    .setTitle("Memory: " + Math.round(memoryUsed() * 100) + "% in use, "
+                            + before + " MB free")
+                    .setMessage("Android 14 does not let this app close other apps. The original "
+                            + "home screen has its own Memory Cleanup, or you can force stop "
+                            + "apps one at a time.")
+                    .setPositiveButton("Original home screen", (d, w) -> openOriginalHome())
+                    .setNeutralButton("App list", (d, w) -> open(
+                            new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)))
+                    .setNegativeButton("Cancel", null)
+                    .show();
             return;
         }
         ActivityManager am = getSystemService(ActivityManager.class);
@@ -470,19 +492,30 @@ public final class HomeActivity extends Activity {
             grid.addView(tile, lp);
             if (first == null) first = tile;
         }
+        if (!showAll) {
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = width;
+            lp.height = dp(140);
+            lp.setMargins(gap, gap, gap, gap);
+            grid.addView(card(new MemoryRing(this, memoryUsed(), text), 80,
+                    "Memory cleanup", this::cleanMemory), lp);
+        }
         LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
         gridLp.setMargins(0, dp(20), 0, dp(20));
         page.addView(grid, gridLp);
 
         List<View> actions = new ArrayList<>();
-        if (update != null) actions.add(button("Install update", this::installUpdate));
+        actions.add(update != null ? button("Install update", this::installUpdate)
+                : button("Check for updates", () -> {
+                    toast("Checking for updates");
+                    background.execute(() -> checkWeb(true));
+                }));
         View toggle = button(showAll ? "Back to home" : "All apps", () -> {
             showAll = !showAll;
             render();
         });
         actions.add(toggle);
         actions.add(button("Settings", () -> open(new Intent(Settings.ACTION_SETTINGS))));
-        actions.add(button("Memory cleanup", this::cleanMemory));
         actions.add(button(dark ? "Light mode" : "Dark mode", () -> {
             prefs.edit().putString("theme", dark ? "light" : "dark").apply();
             render();
@@ -528,21 +561,10 @@ public final class HomeActivity extends Activity {
     }
 
     private View tile(App a, boolean onHome) {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(8), dp(8), dp(8), dp(8));
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(a.icon);
-        v.addView(icon, new LinearLayout.LayoutParams(dp(64), dp(64)));
-        TextView name = label(showAll && onHome ? a.label + " ✓" : a.label, 16, text);
-        name.setGravity(Gravity.CENTER);
-        name.setMaxLines(1);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(10);
-        v.addView(name, lp);
-        focusable(v, () -> {
+        String name = showAll && onHome ? a.label + " \u2713" : a.label;
+        View v = card(icon, 72, name, () -> {
             if (dimLoading()) showDim();
             open(new Intent(Intent.ACTION_MAIN)
                     .setComponent(a.component)
@@ -552,6 +574,23 @@ public final class HomeActivity extends Activity {
             toggleOnHome(a, onHome);
             return true;
         });
+        return v;
+    }
+
+    private View card(View picture, int pictureHeight, String caption, Runnable action) {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(8), dp(8), dp(8), dp(8));
+        v.addView(picture, new LinearLayout.LayoutParams(-1, dp(pictureHeight)));
+        TextView name = label(caption, 16, text);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(1);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        v.addView(name, lp);
+        focusable(v, action);
         return v;
     }
 
