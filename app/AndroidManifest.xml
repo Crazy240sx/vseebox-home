@@ -6,6 +6,8 @@
     <!-- Only used when you press "Install update"; Android still asks you to confirm. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Lets Box info look for the box's own cleanup screen. The list never leaves the box. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- Memory cleanup. Has no effect on other apps from Android 14 on. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Optional: dims bright loading screens. Off until you turn it on and allow it. -->

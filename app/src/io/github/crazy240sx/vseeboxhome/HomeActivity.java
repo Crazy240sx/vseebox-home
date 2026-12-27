@@ -7,6 +7,8 @@ import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
@@ -322,7 +324,7 @@ public final class HomeActivity extends Activity {
         for (ResolveInfo x : pm.queryIntentActivities(q, 0)) {
             b.append(x.activityInfo.packageName).append("  ");
         }
-        b.append("\n\nOn the home screen:\n");
+        b.append("\n\n").append(openScreens()).append("\nOn the home screen:\n");
         for (App a : home) line(b, a);
         b.append("\nOther apps:\n");
         for (App a : all) if (!home.contains(a)) line(b, a);
@@ -355,27 +357,79 @@ public final class HomeActivity extends Activity {
         return m.totalMem <= 0 ? 0 : 1f - (float) m.availMem / m.totalMem;
     }
 
-    /** Android 14 stopped letting one app close another, so there we offer the other ways. */
+    /** Android 14 stopped letting one app close another, so there we go to the original home screen. */
     private void cleanMemory() {
+        ComponentName cleaner = cleanupShortcut();
+        if (cleaner != null) {
+            open(new Intent().setComponent(cleaner));
+            return;
+        }
         long before = freeMb();
         if (Build.VERSION.SDK_INT >= 34) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Memory: " + Math.round(memoryUsed() * 100) + "% in use, "
-                            + before + " MB free")
-                    .setMessage("Android 14 does not let this app close other apps. The original "
-                            + "home screen has its own Memory Cleanup, or you can force stop "
-                            + "apps one at a time.")
-                    .setPositiveButton("Original home screen", (d, w) -> openOriginalHome())
-                    .setNeutralButton("App list", (d, w) -> open(
-                            new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)))
-                    .setNegativeButton("Cancel", null)
-                    .show();
+            toast("Opening the original home screen. Use its Memory Cleanup there");
+            openOriginalHome();
             return;
         }
         ActivityManager am = getSystemService(ActivityManager.class);
         for (App a : installedApps()) am.killBackgroundProcesses(a.component.getPackageName());
         new Handler(Looper.getMainLooper()).postDelayed(() -> toast(
                 "Free memory: " + before + " MB before, " + freeMb() + " MB now"), 1500);
+    }
+
+    /** A screen another app openly offers: exported, enabled, and guarded by no permission. */
+    private static boolean isOpen(ActivityInfo a) {
+        return a.exported && a.enabled && a.applicationInfo.enabled && a.permission == null;
+    }
+
+    /** The box's own cleanup screen, if config.json names one ("package/class") and it is open. */
+    private ComponentName cleanupShortcut() {
+        JSONArray names = config.optJSONArray("memoryShortcuts");
+        for (int i = 0; names != null && i < names.length(); i++) {
+            ComponentName c = ComponentName.unflattenFromString(names.optString(i));
+            if (c == null) continue;
+            try {
+                if (isOpen(getPackageManager().getActivityInfo(c, 0))) return c;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // Not on this model; try the next one.
+            }
+        }
+        return null;
+    }
+
+    /** Lists open screens of the original home app, and cleanup-like ones from any app. */
+    private String openScreens() {
+        PackageManager pm = getPackageManager();
+        Set<String> homes = new HashSet<>();
+        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        for (ResolveInfo x : pm.queryIntentActivities(q, 0)) homes.add(x.activityInfo.packageName);
+        homes.remove(getPackageName());
+        homes.remove("com.android.settings");
+        homes.remove("com.android.tv.settings");
+        StringBuilder cleanup = new StringBuilder();
+        StringBuilder original = new StringBuilder();
+        for (PackageInfo p : pm.getInstalledPackages(0)) {
+            if (p.packageName.equals(getPackageName())) continue;
+            ActivityInfo[] screens;
+            try {
+                screens = pm.getPackageInfo(p.packageName, PackageManager.GET_ACTIVITIES).activities;
+            } catch (Exception e) {
+                continue;
+            }
+            if (screens == null) continue;
+            for (ActivityInfo a : screens) {
+                if (!isOpen(a)) continue;
+                String line = new ComponentName(a.packageName, a.name).flattenToShortString() + "\n";
+                if (line.toLowerCase(Locale.ROOT)
+                        .matches("(?s).*(clean|memory|boost|speedup|accelerat|optimi).*")) {
+                    cleanup.append(line);
+                }
+                if (homes.contains(a.packageName)) original.append(line);
+            }
+        }
+        return "Cleanup screens other apps can open:\n"
+                + (cleanup.length() == 0 ? "none found\n" : cleanup)
+                + "\nOpen screens in the original home app:\n"
+                + (original.length() == 0 ? "none found\n" : original);
     }
 
     // ---- dimming bright loading screens ----
