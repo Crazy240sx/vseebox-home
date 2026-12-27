@@ -1,0 +1,26 @@
+# vSeeBox Home
+
+A simple dark home screen for Android TV boxes, meant for the vSeeBox V6 Plus and V5 Pro.
+Status: 0.1 builds, but it has not been tested on a box yet.
+
+- Shows only the apps listed in `config.json`, plus any you add on the box.
+- Everything else is under **All apps**. Hold OK on an app to add it to the home screen or take it off.
+- **Original home screen** opens the one that came with the box. Nothing is removed or disabled.
+- It only opens apps that are already installed. It contains no streaming apps or sources.
+
+## Updating boxes
+
+- **Layout:** edit `config.json` on `main`. Boxes check when the home screen opens, at most every 6 hours.
+  `home` takes app names as shown on the box, or package names.
+- **App:** build with a higher `-VersionCode`, attach the APK to a GitHub release, then set
+  `versionCode`, `apk` (the release download address) and `sha256` in `version.json` on `main`.
+  Boxes then show **Install update**, and Android asks for confirmation.
+
+## Building
+
+Windows, JDK 17, and Android SDK platform 35 with build-tools 35.0.0:
+
+    .\build.ps1 -VersionCode 1 -VersionName 0.1 -Sdk <sdk folder> -KeyDir <signing folder>
+
+The signing folder holds `release.jks` and `password.txt`. Never commit it. Android only accepts
+updates signed with the same key.
