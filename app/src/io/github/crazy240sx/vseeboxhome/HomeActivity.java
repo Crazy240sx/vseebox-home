@@ -25,6 +25,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -52,10 +53,11 @@ import java.util.concurrent.Executors;
 
 public final class HomeActivity extends Activity {
     private static final int COLUMNS = 5;
+    private static final int TOOL_COLUMNS = 8;
     /** Percent and seconds. Android blocks clicks through a sheet darker than 80 percent. */
     private static final int[][] DIM_LEVELS = {
-            {0, 0}, {50, 10}, {50, 20}, {80, 10}, {80, 20}, {80, 30}};
-    private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
+            {0, 0}, {75, 6}, {50, 10}, {50, 20}, {80, 10}, {80, 20}, {80, 30}};
+    private static final long CHECK_EVERY_MS = 60 * 60 * 1000;
 
     private static final class App {
         String label;
@@ -140,12 +142,13 @@ public final class HomeActivity extends Activity {
     }
 
     private void checkWeb(boolean manual) {
-        boolean reached = false;
+        boolean layoutOk = false;
+        boolean versionOk = false;
         try {
-            String json = Web.text(Web.CONFIG_URL);
+            String json = Web.file("config.json");
             JSONObject fresh = parseConfig(json);
             prefs.edit().putString("config", json).apply();
-            reached = true;
+            layoutOk = true;
             runOnUiThread(() -> {
                 boolean changed = !fresh.toString().equals(config.toString());
                 config = fresh;
@@ -155,7 +158,7 @@ public final class HomeActivity extends Activity {
             // Offline or a bad file: keep using the last good layout.
         }
         try {
-            JSONObject v = new JSONObject(Web.text(Web.VERSION_URL));
+            JSONObject v = new JSONObject(Web.file("version.json"));
             long mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
             if (v.getInt("versionCode") > mine) {
                 runOnUiThread(() -> {
@@ -165,13 +168,23 @@ public final class HomeActivity extends Activity {
                 });
                 return;
             }
+            versionOk = true;
         } catch (Exception ignored) {
             // Try again at the next check.
         }
         if (manual) {
-            String result = reached ? "Layout is current and no new app version was found"
-                    : "Could not reach the update page";
+            String result = !versionOk ? "Could not check for a new version. Try again in a minute"
+                    : "Version " + versionName() + " is the latest"
+                            + (layoutOk ? "" : ", but the layout could not be read");
             runOnUiThread(() -> toast(result));
+        }
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "?";
         }
     }
 
@@ -438,8 +451,13 @@ public final class HomeActivity extends Activity {
         return prefs.getBoolean("dim", false) && Settings.canDrawOverlays(this);
     }
 
+    private int dimSeconds() {
+        return prefs.getInt("dimSeconds",
+                Math.max(1, Math.min(30, config.optInt("dimSeconds", 6))));
+    }
+
     private void chooseDim() {
-        String[] names = {"Off", "Medium, 10 seconds", "Medium, 20 seconds",
+        String[] names = {"Off", "Standard, 6 seconds", "Medium, 10 seconds", "Medium, 20 seconds",
                 "Strong, 10 seconds", "Strong, 20 seconds", "Strong, 30 seconds"};
         new AlertDialog.Builder(this)
                 .setTitle("Dim the screen while an app loads")
@@ -472,14 +490,13 @@ public final class HomeActivity extends Activity {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
-        lp.alpha = prefs.getInt("dimPercent", 80) / 100f;
+        lp.alpha = prefs.getInt("dimPercent", 75) / 100f;
         try {
             wm.addView(sheet, lp);
         } catch (RuntimeException e) {
             return;
         }
-        int seconds = prefs.getInt("dimSeconds",
-                Math.max(1, Math.min(30, config.optInt("dimSeconds", 10))));
+        int seconds = dimSeconds();
         new Handler(Looper.getMainLooper()).postDelayed(() ->
                 sheet.animate().alpha(0f).setDuration(600)
                         .withEndAction(() -> wm.removeViewImmediate(sheet)).start(),
@@ -573,45 +590,49 @@ public final class HomeActivity extends Activity {
         gridLp.setMargins(0, dp(20), 0, dp(20));
         page.addView(grid, gridLp);
 
-        List<View> actions = new ArrayList<>();
-        actions.add(update != null ? button("Install update", this::installUpdate)
-                : button("Check for updates", () -> {
-                    toast("Checking for updates");
-                    background.execute(() -> checkWeb(true));
-                }));
-        View toggle = button(showAll ? "Back to home" : "All apps", () -> {
-            showAll = !showAll;
-            render();
-        });
-        actions.add(toggle);
-        actions.add(button("Settings", () -> open(new Intent(Settings.ACTION_SETTINGS))));
-        actions.add(button(dark ? "Light mode" : "Dark mode", () -> {
+        GridLayout tools = new GridLayout(this);
+        tools.setColumnCount(TOOL_COLUMNS);
+        tools.setClipChildren(false);
+        View toggle = tool(tools, showAll ? R.drawable.ic_home : R.drawable.ic_apps,
+                showAll ? "Back to home" : "All apps", () -> {
+                    showAll = !showAll;
+                    render();
+                });
+        tool(tools, R.drawable.ic_settings, "Settings",
+                () -> open(new Intent(Settings.ACTION_SETTINGS)));
+        tool(tools, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
             prefs.edit().putString("theme", dark ? "light" : "dark").apply();
             render();
-        }));
-        actions.add(button(dimLoading() ? "Dim loading: on" : "Dim loading: off", this::chooseDim));
-        actions.add(button("Original home screen", this::openOriginalHome));
-        actions.add(button("Set as home", this::setAsHome));
-        actions.add(button("Box info", () -> {
+        });
+        tool(tools, R.drawable.ic_dim,
+                dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
+        tool(tools, R.drawable.ic_original, "Original home", this::openOriginalHome);
+        tool(tools, R.drawable.ic_home, "Set as home", this::setAsHome);
+        tool(tools, R.drawable.ic_info, "Box info", () -> {
             showInfo = true;
             render();
-        }));
-        LinearLayout row = null;
-        for (int i = 0; i < actions.size(); i++) {
-            if (i % 4 == 0) {
-                row = new LinearLayout(this);
-                row.setClipChildren(false);
-                row.setPadding(0, 0, 0, dp(12));
-                page.addView(row);
-            }
-            row.addView(actions.get(i));
+        });
+        if (update != null) {
+            tool(tools, R.drawable.ic_update, "Install update", this::installUpdate);
+        } else {
+            tool(tools, R.drawable.ic_update, "Check updates", () -> {
+                toast("Checking for updates");
+                background.execute(() -> checkWeb(true));
+            });
         }
+        page.addView(tools);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(gradient(dark));
         scroll.setFillViewport(true);
         scroll.addView(page);
-        setContentView(scroll);
+        FrameLayout screen = new FrameLayout(this);
+        screen.setBackground(gradient(dark));
+        screen.addView(scroll);
+        FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(
+                -2, -2, Gravity.BOTTOM | Gravity.END);
+        corner.setMargins(0, 0, dp(24), dp(12));
+        screen.addView(label("v" + versionName(), 13, dim), corner);
+        setContentView(screen);
         (first != null ? first : toggle).requestFocus();
     }
 
@@ -663,14 +684,22 @@ public final class HomeActivity extends Activity {
         return v;
     }
 
-    private View button(String caption, Runnable action) {
-        TextView b = label(caption, 16, text);
-        b.setPadding(dp(20), dp(12), dp(20), dp(12));
-        focusable(b, action);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.setMargins(dp(8), 0, dp(8), 0);
-        b.setLayoutParams(lp);
-        return b;
+    /** A small square tile with an icon, in the same style as the app tiles. */
+    private View tool(GridLayout grid, int icon, String caption, Runnable action) {
+        ImageView picture = new ImageView(this);
+        picture.setImageResource(icon);
+        picture.setColorFilter(accent);
+        View v = card(picture, 32, caption, action);
+        ((TextView) ((LinearLayout) v).getChildAt(1)).setTextSize(12);
+        int gap = dp(6);
+        int side = (getResources().getDisplayMetrics().widthPixels - dp(96)) / TOOL_COLUMNS
+                - 2 * gap;
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+        lp.width = side;
+        lp.height = side;
+        lp.setMargins(gap, gap, gap, gap);
+        grid.addView(v, lp);
+        return v;
     }
 
     private void focusable(View v, Runnable action) {

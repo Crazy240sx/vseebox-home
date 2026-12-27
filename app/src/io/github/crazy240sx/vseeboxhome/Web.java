@@ -23,17 +23,27 @@ import java.security.MessageDigest;
 /** Reads public files from the project's GitHub repository. No account or token is involved. */
 final class Web {
     private static final String REPO = "Crazy240sx/vseebox-home";
-    static final String CONFIG_URL =
-            "https://raw.githubusercontent.com/" + REPO + "/main/config.json";
-    static final String VERSION_URL =
-            "https://raw.githubusercontent.com/" + REPO + "/main/version.json";
+    private static final String FRESH = "https://api.github.com/repos/" + REPO + "/contents/";
+    private static final String CACHED = "https://raw.githubusercontent.com/" + REPO + "/main/";
     private static final String APK_PREFIX = "https://github.com/" + REPO + "/releases/download/";
     private static final int MAX_TEXT = 256 * 1024;
     private static final int MAX_APK = 50 * 1024 * 1024;
 
     private Web() {}
 
-    static String text(String url) throws IOException {
+    /**
+     * The raw address can be several minutes old, so ask the API first. The API allows a limited
+     * number of requests per hour for each internet connection; the raw address covers the rest.
+     */
+    static String file(String name) throws IOException {
+        try {
+            return text(FRESH + name);
+        } catch (IOException e) {
+            return text(CACHED + name);
+        }
+    }
+
+    private static String text(String url) throws IOException {
         HttpURLConnection c = open(url);
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -100,6 +110,9 @@ final class Web {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(20000);
+        if (url.startsWith(FRESH)) {
+            c.setRequestProperty("Accept", "application/vnd.github.raw+json");
+        }
         if (c.getResponseCode() != 200) {
             int code = c.getResponseCode();
             c.disconnect();
