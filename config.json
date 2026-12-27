@@ -3,5 +3,9 @@
   "theme": "dark",
   "gradientDark": ["#1B2A4A", "#10131F", "#05060A"],
   "dimSeconds": 6,
-  "home": ["Heat Live", "Heat VOD", "VO Ultra", "VOD Ultra"]
+  "home": [
+    "com.google.heatlive", "Heat Live",
+    "com.google.heatvod", "Heat VOD",
+    "com.google.heatvodultra", "VOD Ultra", "VO Ultra"
+  ]
 }
