@@ -15,7 +15,10 @@ public final class InstallReceiver extends BroadcastReceiver {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm != null) ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } else if (status != PackageInstaller.STATUS_SUCCESS
+            return;
+        }
+        if (HomeActivity.onInstallEnded != null) HomeActivity.onInstallEnded.run();
+        if (status != PackageInstaller.STATUS_SUCCESS
                 && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
             Toast.makeText(ctx, "Update failed: "
                     + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),

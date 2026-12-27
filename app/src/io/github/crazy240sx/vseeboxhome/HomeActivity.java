@@ -7,6 +7,7 @@ import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -22,6 +23,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -29,6 +31,7 @@ import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextClock;
 import android.widget.TextView;
@@ -52,8 +55,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class HomeActivity extends Activity {
-    private static final int COLUMNS = 5;
-    private static final int TOOL_COLUMNS = 8;
+    private static final int TOOLS = 8;
+    private static final int GAP = 6;
     /** Percent and seconds. Android blocks clicks through a sheet darker than 80 percent. */
     private static final int[][] DIM_LEVELS = {
             {0, 0}, {75, 6}, {50, 10}, {50, 20}, {80, 10}, {80, 20}, {80, 30}};
@@ -72,14 +75,25 @@ public final class HomeActivity extends Activity {
     private long lastCheck;
     private boolean showAll;
     private boolean showInfo;
-    private boolean busy;
+    /** Set while this screen exists; InstallReceiver runs it when an install stops or is refused. */
+    static Runnable onInstallEnded;
+    private String updating; // What the update screen says, or null when it is not showing.
+    private String page = "";
     private int card, text, dim, accent;
+    private int tileWidth, tileHeight;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("home", MODE_PRIVATE);
         config = loadConfig();
+        onInstallEnded = () -> {
+            updating = null;
+            render();
+        };
+        if (state == null && getIntent().getBooleanExtra("updated", false)) {
+            toast("Updated to version " + versionName());
+        }
     }
 
     @Override
@@ -102,13 +116,15 @@ public final class HomeActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        onInstallEnded = null;
         background.shutdownNow();
         super.onDestroy();
     }
 
     @Override
     public void onBackPressed() {
-        if (showAll || showInfo) {
+        if (showAll || showInfo || updating != null) {
+            updating = null;
             showAll = false;
             showInfo = false;
             render();
@@ -163,8 +179,8 @@ public final class HomeActivity extends Activity {
             if (v.getInt("versionCode") > mine) {
                 runOnUiThread(() -> {
                     update = v;
-                    render();
-                    if (manual) toast("Update found. Press Install update");
+                    if (manual) installUpdate();
+                    else render();
                 });
                 return;
             }
@@ -190,22 +206,25 @@ public final class HomeActivity extends Activity {
 
     private void installUpdate() {
         if (!getPackageManager().canRequestPackageInstalls()) {
-            toast("Allow vSeeBox Home to install apps, then press Install update again");
+            toast("Allow vSeeBox Home to install apps, then press the update tile again");
             open(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + getPackageName())));
             return;
         }
-        if (busy) return;
-        busy = true;
-        toast("Downloading update");
+        if (updating != null) return;
         JSONObject v = update;
+        updating = "Updating to version " + v.optString("versionName");
+        prefs.edit().putLong("updateStarted", System.currentTimeMillis()).commit();
+        render();
         background.execute(() -> {
             try {
                 Web.install(this, v);
             } catch (Exception e) {
-                runOnUiThread(() -> toast("Update failed: " + e.getMessage()));
-            } finally {
-                runOnUiThread(() -> busy = false);
+                runOnUiThread(() -> {
+                    updating = null;
+                    render();
+                    toast("Update failed: " + e.getMessage());
+                });
             }
         });
     }
@@ -532,12 +551,21 @@ public final class HomeActivity extends Activity {
         text = Color.parseColor(dark ? "#F2F5FA" : "#141821");
         dim = Color.parseColor(dark ? "#9AA5B8" : "#56607A");
         accent = Color.parseColor(dark ? "#5B9DFF" : "#1F5FD0");
+        if (updating != null) {
+            renderUpdating(dark);
+            return;
+        }
+        // Keep the highlight where it was when the same page is drawn again.
+        String nowPage = showInfo ? "info" : showAll ? "all" : "home";
+        View focused = getCurrentFocus();
+        Object keep = nowPage.equals(page) && focused != null ? focused.getTag() : null;
+        page = nowPage;
 
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(48), dp(32), dp(48), dp(32));
-        page.setClipToPadding(false);
-        page.setClipChildren(false);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(48), dp(24), dp(48), dp(32));
+        body.setClipToPadding(false);
+        body.setClipChildren(false);
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -548,12 +576,12 @@ public final class HomeActivity extends Activity {
         clock.setTextSize(28);
         clock.setTextColor(text);
         top.addView(clock);
-        page.addView(top);
+        body.addView(top);
 
         List<App> all = installedApps();
         List<App> home = homeApps(all);
         if (showInfo) {
-            renderInfo(page, boxInfo(all, home), dark);
+            renderInfo(body, boxInfo(all, home), dark);
             return;
         }
         List<App> shown = showAll ? all : home;
@@ -561,70 +589,64 @@ public final class HomeActivity extends Activity {
                 ? "Hold OK on an app to add it to the home screen or take it off"
                 : home.isEmpty() ? "No apps chosen yet. Open All apps and hold OK on one to add it"
                 : "";
-        if (!hint.isEmpty()) page.addView(label(hint, 16, dim));
+        if (!hint.isEmpty()) body.addView(label(hint, 16, dim));
 
+        // One grid, one tile size. Three rows fill the screen; more tiles add columns, then scroll.
+        int count = shown.size() + TOOLS + (showAll ? 0 : 1);
+        int columns = Math.max(4, Math.min(6, (count + 2) / 3));
+        DisplayMetrics screenSize = getResources().getDisplayMetrics();
+        tileWidth = (screenSize.widthPixels - dp(96)) / columns - 2 * dp(GAP);
+        tileHeight = Math.max(dp(96),
+                (screenSize.heightPixels - dp(24 + 40 + 8 + 32)) / 3 - 2 * dp(GAP));
         GridLayout grid = new GridLayout(this);
-        grid.setColumnCount(COLUMNS);
+        grid.setColumnCount(columns);
         grid.setClipChildren(false);
-        int gap = dp(8);
-        int width = (getResources().getDisplayMetrics().widthPixels - dp(96)) / COLUMNS - 2 * gap;
         View first = null;
         for (App a : shown) {
             View tile = tile(a, home.contains(a));
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.width = width;
-            lp.height = dp(140);
-            lp.setMargins(gap, gap, gap, gap);
-            grid.addView(tile, lp);
+            place(grid, tile);
             if (first == null) first = tile;
         }
         if (!showAll) {
-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-            lp.width = width;
-            lp.height = dp(140);
-            lp.setMargins(gap, gap, gap, gap);
-            grid.addView(card(new MemoryRing(this, memoryUsed(), text), 80,
-                    "Memory cleanup", this::cleanMemory), lp);
+            View memory = card(new MemoryRing(this, memoryUsed(), text), "Memory cleanup",
+                    this::cleanMemory);
+            memory.setTag("memory");
+            place(grid, memory);
         }
-        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
-        gridLp.setMargins(0, dp(20), 0, dp(20));
-        page.addView(grid, gridLp);
-
-        GridLayout tools = new GridLayout(this);
-        tools.setColumnCount(TOOL_COLUMNS);
-        tools.setClipChildren(false);
-        View toggle = tool(tools, showAll ? R.drawable.ic_home : R.drawable.ic_apps,
+        View toggle = tool(grid, showAll ? R.drawable.ic_home : R.drawable.ic_apps,
                 showAll ? "Back to home" : "All apps", () -> {
                     showAll = !showAll;
                     render();
                 });
-        tool(tools, R.drawable.ic_settings, "Settings",
+        tool(grid, R.drawable.ic_settings, "Settings",
                 () -> open(new Intent(Settings.ACTION_SETTINGS)));
-        tool(tools, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
+        tool(grid, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
             prefs.edit().putString("theme", dark ? "light" : "dark").apply();
             render();
         });
-        tool(tools, R.drawable.ic_dim,
+        tool(grid, R.drawable.ic_dim,
                 dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
-        tool(tools, R.drawable.ic_original, "Original home", this::openOriginalHome);
-        tool(tools, R.drawable.ic_home, "Set as home", this::setAsHome);
-        tool(tools, R.drawable.ic_info, "Box info", () -> {
+        tool(grid, R.drawable.ic_original, "Original home", this::openOriginalHome);
+        tool(grid, R.drawable.ic_home, "Set as home", this::setAsHome);
+        tool(grid, R.drawable.ic_info, "Box info", () -> {
             showInfo = true;
             render();
         });
         if (update != null) {
-            tool(tools, R.drawable.ic_update, "Install update", this::installUpdate);
+            tool(grid, R.drawable.ic_update, "Install update", this::installUpdate);
         } else {
-            tool(tools, R.drawable.ic_update, "Check updates", () -> {
+            tool(grid, R.drawable.ic_update, "Update", () -> {
                 toast("Checking for updates");
                 background.execute(() -> checkWeb(true));
             });
         }
-        page.addView(tools);
+        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
+        gridLp.topMargin = dp(8);
+        body.addView(grid, gridLp);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.addView(page);
+        scroll.addView(body);
         FrameLayout screen = new FrameLayout(this);
         screen.setBackground(gradient(dark));
         screen.addView(scroll);
@@ -633,7 +655,28 @@ public final class HomeActivity extends Activity {
         corner.setMargins(0, 0, dp(24), dp(12));
         screen.addView(label("v" + versionName(), 13, dim), corner);
         setContentView(screen);
-        (first != null ? first : toggle).requestFocus();
+        View same = keep == null ? null : screen.findViewWithTag(keep);
+        (same != null ? same : first != null ? first : toggle).requestFocus();
+    }
+
+    private void renderUpdating(boolean dark) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackground(gradient(dark));
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        box.addView(spinner, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        TextView title = label(updating, 24, text);
+        title.setPadding(0, dp(20), 0, dp(8));
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        boolean returns = Settings.canDrawOverlays(this);
+        TextView note = label(returns ? "This screen closes for a moment, then comes back"
+                : "This screen will close. Open vSeeBox Home again afterwards", 16, dim);
+        note.setGravity(Gravity.CENTER);
+        box.addView(note);
+        setContentView(box);
     }
 
     private void renderInfo(LinearLayout page, String info, boolean dark) {
@@ -654,12 +697,13 @@ public final class HomeActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(a.icon);
         String name = showAll && onHome ? a.label + " \u2713" : a.label;
-        View v = card(icon, 72, name, () -> {
+        View v = card(icon, name, () -> {
             if (dimLoading()) showDim();
             open(new Intent(Intent.ACTION_MAIN)
                     .setComponent(a.component)
                     .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
         });
+        v.setTag(a.component.getPackageName());
         v.setOnLongClickListener(x -> {
             toggleOnHome(a, onHome);
             return true;
@@ -667,12 +711,20 @@ public final class HomeActivity extends Activity {
         return v;
     }
 
-    private View card(View picture, int pictureHeight, String caption, Runnable action) {
+    private void place(GridLayout grid, View tile) {
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+        lp.width = tileWidth;
+        lp.height = tileHeight;
+        lp.setMargins(dp(GAP), dp(GAP), dp(GAP), dp(GAP));
+        grid.addView(tile, lp);
+    }
+
+    private View card(View picture, String caption, Runnable action) {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setGravity(Gravity.CENTER);
         v.setPadding(dp(8), dp(8), dp(8), dp(8));
-        v.addView(picture, new LinearLayout.LayoutParams(-1, dp(pictureHeight)));
+        v.addView(picture, new LinearLayout.LayoutParams(-1, 0, 1));
         TextView name = label(caption, 16, text);
         name.setGravity(Gravity.CENTER);
         name.setMaxLines(1);
@@ -684,21 +736,14 @@ public final class HomeActivity extends Activity {
         return v;
     }
 
-    /** A small square tile with an icon, in the same style as the app tiles. */
     private View tool(GridLayout grid, int icon, String caption, Runnable action) {
         ImageView picture = new ImageView(this);
         picture.setImageResource(icon);
         picture.setColorFilter(accent);
-        View v = card(picture, 32, caption, action);
-        ((TextView) ((LinearLayout) v).getChildAt(1)).setTextSize(12);
-        int gap = dp(6);
-        int side = (getResources().getDisplayMetrics().widthPixels - dp(96)) / TOOL_COLUMNS
-                - 2 * gap;
-        GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
-        lp.width = side;
-        lp.height = side;
-        lp.setMargins(gap, gap, gap, gap);
-        grid.addView(v, lp);
+        picture.setPadding(0, dp(8), 0, dp(8));
+        View v = card(picture, caption, action);
+        v.setTag(icon);
+        place(grid, v);
         return v;
     }
 

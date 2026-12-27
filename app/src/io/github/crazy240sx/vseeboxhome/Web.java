@@ -54,7 +54,7 @@ final class Web {
         }
     }
 
-    /** Downloads the APK, checks its hash, and hands it to Android, which asks the user to confirm. */
+    /** Downloads the APK, checks its hash, and hands it to Android, which checks the signature. */
     static void install(Context ctx, JSONObject version) throws Exception {
         String url = version.getString("apk");
         String expected = version.getString("sha256");
@@ -86,6 +86,12 @@ final class Web {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(ctx.getPackageName());
+        // From Android 12 an app may update itself without a second confirmation. Android can still
+        // decide to ask, and InstallReceiver handles that.
+        if (Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(
+                    PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
         int id = installer.createSession(params);
         boolean done = false;
         try (PackageInstaller.Session session = installer.openSession(id)) {

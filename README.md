@@ -1,7 +1,7 @@
 # vSeeBox Home
 
 A simple dark home screen for Android TV boxes, meant for the vSeeBox V6 Plus and V5 Pro.
-Status: 0.7. First test on a V6 Plus is under way.
+Status: 0.8. First test on a V6 Plus is under way.
 
 - Shows only the apps listed in `config.json`, plus any you add on the box.
 - Everything else is under **All apps**. Hold OK on an app to add it to the home screen or take it off.
@@ -17,11 +17,13 @@ Status: 0.7. First test on a V6 Plus is under way.
 
 ## Updating boxes
 
-- **Layout:** edit `config.json` on `main`. Boxes check when the home screen opens, at most every hour, or when you press **Check updates**.
+- **Layout:** edit `config.json` on `main`. Boxes check when the home screen opens, at most every hour, or when you press **Update**.
   `home` takes app names as shown on the box, or package names.
 - **App:** build with a higher `-VersionCode`, attach the APK to a GitHub release, then set
   `versionCode`, `apk` (the release download address) and `sha256` in `version.json` on `main`.
-  Boxes then show **Install update**, and Android asks for confirmation.
+  Pressing **Update** on a box then checks, downloads and installs in one go. Android checks the
+  signature and may still ask for confirmation. The app reopens by itself if it is the home screen
+  or may display over other apps.
 
 ## Building
 
