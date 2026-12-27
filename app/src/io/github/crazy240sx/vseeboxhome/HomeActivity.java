@@ -2,6 +2,7 @@ package io.github.crazy240sx.vseeboxhome;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -62,6 +63,7 @@ public final class HomeActivity extends Activity {
     private JSONObject update;
     private long lastCheck;
     private boolean showAll;
+    private boolean showInfo;
     private boolean busy;
     private int card, text, dim, accent;
 
@@ -86,6 +88,7 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        showInfo = false;
         showAll = false; // Home button always returns to the first page.
     }
 
@@ -97,8 +100,9 @@ public final class HomeActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (showAll) {
+        if (showAll || showInfo) {
             showAll = false;
+            showInfo = false;
             render();
         }
     }
@@ -262,6 +266,57 @@ public final class HomeActivity extends Activity {
                 new ComponentName(best.activityInfo.packageName, best.activityInfo.name)));
     }
 
+    /** Asks Android to make this the home screen; falls back to the system page for it. */
+    private void setAsHome() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                if (roles.isRoleHeld(RoleManager.ROLE_HOME)) {
+                    toast("This is already the home screen");
+                    return;
+                }
+                try {
+                    startActivityForResult(
+                            roles.createRequestRoleIntent(RoleManager.ROLE_HOME), 1);
+                    return;
+                } catch (RuntimeException ignored) {
+                    // Some boxes leave this screen out.
+                }
+            }
+        }
+        open(new Intent(Settings.ACTION_HOME_SETTINGS));
+    }
+
+    /** Everything needed to set up a box, and nothing that identifies it or its network. */
+    private String boxInfo(List<App> all, List<App> home) {
+        PackageManager pm = getPackageManager();
+        StringBuilder b = new StringBuilder();
+        b.append("Model ").append(Build.MODEL).append("   Android ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")   This app ");
+        try {
+            b.append(pm.getPackageInfo(getPackageName(), 0).versionName);
+        } catch (PackageManager.NameNotFoundException ignored) {
+            b.append("?");
+        }
+        b.append("   Free memory ").append(freeMb()).append(" MB\n");
+        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        ResolveInfo now = pm.resolveActivity(q, PackageManager.MATCH_DEFAULT_ONLY);
+        b.append("Home button opens: ")
+                .append(now == null ? "?" : now.activityInfo.packageName).append("\nHome screens: ");
+        for (ResolveInfo x : pm.queryIntentActivities(q, 0)) {
+            b.append(x.activityInfo.packageName).append("  ");
+        }
+        b.append("\n\nOn the home screen:\n");
+        for (App a : home) line(b, a);
+        b.append("\nOther apps:\n");
+        for (App a : all) if (!home.contains(a)) line(b, a);
+        return b.toString();
+    }
+
+    private static void line(StringBuilder b, App a) {
+        b.append(a.label).append("  =  ").append(a.component.getPackageName()).append("\n");
+    }
+
     private void open(Intent i) {
         try {
             startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -372,7 +427,7 @@ public final class HomeActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(showAll ? "All apps" : config.optString("title", "Home"), 28, text);
+        TextView title = label(showInfo ? "Box info" : showAll ? "All apps" : config.optString("title", "Home"), 28, text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         TextClock clock = new TextClock(this);
@@ -383,6 +438,10 @@ public final class HomeActivity extends Activity {
 
         List<App> all = installedApps();
         List<App> home = homeApps(all);
+        if (showInfo) {
+            renderInfo(page, boxInfo(all, home), dark);
+            return;
+        }
         List<App> shown = showAll ? all : home;
         String hint = showAll
                 ? "Hold OK on an app to add it to the home screen or take it off"
@@ -424,6 +483,11 @@ public final class HomeActivity extends Activity {
         }));
         actions.add(button(dimLoading() ? "Dim loading: on" : "Dim loading: off", this::toggleDim));
         actions.add(button("Original home screen", this::openOriginalHome));
+        actions.add(button("Set as home", this::setAsHome));
+        actions.add(button("Box info", () -> {
+            showInfo = true;
+            render();
+        }));
         LinearLayout row = null;
         for (int i = 0; i < actions.size(); i++) {
             if (i % 4 == 0) {
@@ -441,6 +505,20 @@ public final class HomeActivity extends Activity {
         scroll.addView(page);
         setContentView(scroll);
         (first != null ? first : toggle).requestFocus();
+    }
+
+    private void renderInfo(LinearLayout page, String info, boolean dark) {
+        TextView body = label(info, 13, text);
+        body.setTypeface(Typeface.MONOSPACE);
+        body.setPadding(0, dp(12), 0, 0);
+        page.addView(body);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(gradient(dark));
+        scroll.setFillViewport(true);
+        scroll.setFocusable(true); // Lets up and down on the remote scroll the list.
+        scroll.addView(page);
+        setContentView(scroll);
+        scroll.requestFocus();
     }
 
     private View tile(App a, boolean onHome) {
