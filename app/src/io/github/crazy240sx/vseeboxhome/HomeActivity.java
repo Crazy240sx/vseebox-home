@@ -1,21 +1,26 @@
 package io.github.crazy240sx.vseeboxhome;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -58,7 +63,7 @@ public final class HomeActivity extends Activity {
     private long lastCheck;
     private boolean showAll;
     private boolean busy;
-    private int bg, card, text, dim, accent;
+    private int card, text, dim, accent;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -265,7 +270,88 @@ public final class HomeActivity extends Activity {
         }
     }
 
+    // ---- memory ----
+
+    private long freeMb() {
+        ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+        getSystemService(ActivityManager.class).getMemoryInfo(m);
+        return m.availMem / (1024 * 1024);
+    }
+
+    /** Android 14 stopped letting one app close another, so there we open the system app list. */
+    private void cleanMemory() {
+        long before = freeMb();
+        if (Build.VERSION.SDK_INT >= 34) {
+            toast(before + " MB free. Pick an app and choose Force stop to close it");
+            open(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+            return;
+        }
+        ActivityManager am = getSystemService(ActivityManager.class);
+        for (App a : installedApps()) am.killBackgroundProcesses(a.component.getPackageName());
+        new Handler(Looper.getMainLooper()).postDelayed(() -> toast(
+                "Free memory: " + before + " MB before, " + freeMb() + " MB now"), 1500);
+    }
+
+    // ---- dimming bright loading screens ----
+
+    private boolean dimLoading() {
+        return prefs.getBoolean("dim", false) && Settings.canDrawOverlays(this);
+    }
+
+    private void toggleDim() {
+        boolean on = !dimLoading();
+        prefs.edit().putBoolean("dim", on).apply();
+        if (on && !Settings.canDrawOverlays(this)) {
+            toast("Allow vSeeBox Home to display over other apps");
+            open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        render();
+    }
+
+    /** Lays a see-through dark sheet over the screen while an app starts. The app is untouched. */
+    private void showDim() {
+        WindowManager wm = getApplicationContext().getSystemService(WindowManager.class);
+        View sheet = new View(getApplicationContext());
+        sheet.setBackgroundColor(Color.BLACK);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.alpha = 0.75f;
+        try {
+            wm.addView(sheet, lp);
+        } catch (RuntimeException e) {
+            return;
+        }
+        int seconds = Math.max(1, Math.min(20, config.optInt("dimSeconds", 6)));
+        new Handler(Looper.getMainLooper()).postDelayed(() ->
+                sheet.animate().alpha(0f).setDuration(600)
+                        .withEndAction(() -> wm.removeViewImmediate(sheet)).start(),
+                seconds * 1000L);
+    }
+
     // ---- screen ----
+
+    private GradientDrawable gradient(boolean dark) {
+        int[] colors = dark
+                ? new int[] {0xFF1B2A4A, 0xFF10131F, 0xFF05060A}
+                : new int[] {0xFFDDE7FA, 0xFFEEF1F6, 0xFFFFFFFF};
+        JSONArray custom = config.optJSONArray(dark ? "gradientDark" : "gradientLight");
+        if (custom != null && custom.length() >= 2) {
+            try {
+                int[] c = new int[custom.length()];
+                for (int i = 0; i < c.length; i++) c[i] = Color.parseColor(custom.optString(i));
+                colors = c;
+            } catch (RuntimeException ignored) {
+                // A mistyped color must not break the home screen.
+            }
+        }
+        return new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+    }
 
     private boolean dark() {
         return !"light".equals(prefs.getString("theme", config.optString("theme", "dark")));
@@ -273,8 +359,7 @@ public final class HomeActivity extends Activity {
 
     private void render() {
         boolean dark = dark();
-        bg = Color.parseColor(dark ? "#0B0E13" : "#EEF1F6");
-        card = Color.parseColor(dark ? "#1A1F29" : "#FFFFFF");
+        card = Color.parseColor(dark ? "#B31A2130" : "#D9FFFFFF");
         text = Color.parseColor(dark ? "#F2F5FA" : "#141821");
         dim = Color.parseColor(dark ? "#9AA5B8" : "#56607A");
         accent = Color.parseColor(dark ? "#5B9DFF" : "#1F5FD0");
@@ -324,24 +409,34 @@ public final class HomeActivity extends Activity {
         gridLp.setMargins(0, dp(20), 0, dp(20));
         page.addView(grid, gridLp);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setClipChildren(false);
-        if (update != null) actions.addView(button("Install update", this::installUpdate));
+        List<View> actions = new ArrayList<>();
+        if (update != null) actions.add(button("Install update", this::installUpdate));
         View toggle = button(showAll ? "Back to home" : "All apps", () -> {
             showAll = !showAll;
             render();
         });
-        actions.addView(toggle);
-        actions.addView(button(dark ? "Light mode" : "Dark mode", () -> {
+        actions.add(toggle);
+        actions.add(button("Settings", () -> open(new Intent(Settings.ACTION_SETTINGS))));
+        actions.add(button("Memory cleanup", this::cleanMemory));
+        actions.add(button(dark ? "Light mode" : "Dark mode", () -> {
             prefs.edit().putString("theme", dark ? "light" : "dark").apply();
             render();
         }));
-        actions.addView(button("Settings", () -> open(new Intent(Settings.ACTION_SETTINGS))));
-        actions.addView(button("Original home screen", this::openOriginalHome));
-        page.addView(actions);
+        actions.add(button(dimLoading() ? "Dim loading: on" : "Dim loading: off", this::toggleDim));
+        actions.add(button("Original home screen", this::openOriginalHome));
+        LinearLayout row = null;
+        for (int i = 0; i < actions.size(); i++) {
+            if (i % 4 == 0) {
+                row = new LinearLayout(this);
+                row.setClipChildren(false);
+                row.setPadding(0, 0, 0, dp(12));
+                page.addView(row);
+            }
+            row.addView(actions.get(i));
+        }
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(bg);
+        scroll.setBackground(gradient(dark));
         scroll.setFillViewport(true);
         scroll.addView(page);
         setContentView(scroll);
@@ -363,9 +458,12 @@ public final class HomeActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(10);
         v.addView(name, lp);
-        focusable(v, () -> open(new Intent(Intent.ACTION_MAIN)
-                .setComponent(a.component)
-                .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)));
+        focusable(v, () -> {
+            if (dimLoading()) showDim();
+            open(new Intent(Intent.ACTION_MAIN)
+                    .setComponent(a.component)
+                    .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+        });
         v.setOnLongClickListener(x -> {
             toggleOnHome(a, onHome);
             return true;

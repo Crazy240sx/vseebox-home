@@ -1,5 +1,7 @@
 {
   "title": "Home",
   "theme": "dark",
+  "gradientDark": ["#1B2A4A", "#10131F", "#05060A"],
+  "dimSeconds": 6,
   "home": ["Heat Live", "Heat VOD", "VO Ultra"]
 }
