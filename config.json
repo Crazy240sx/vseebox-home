@@ -1,7 +1,7 @@
 {
   "title": "Home",
   "theme": "dark",
-  "gradientDark": ["#1B2A4A", "#10131F", "#05060A"],
+  "gradientDark": ["#14264F", "#07070D", "#2E1250"],
   "dimSeconds": 6,
   "home": [
     "com.google.heatlive", "Heat Live",
