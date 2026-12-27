@@ -50,6 +50,9 @@ import java.util.concurrent.Executors;
 
 public final class HomeActivity extends Activity {
     private static final int COLUMNS = 5;
+    /** Percent and seconds. Android blocks clicks through a sheet darker than 80 percent. */
+    private static final int[][] DIM_LEVELS = {
+            {0, 0}, {50, 10}, {50, 20}, {80, 10}, {80, 20}, {80, 30}};
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 
     private static final class App {
@@ -381,9 +384,20 @@ public final class HomeActivity extends Activity {
         return prefs.getBoolean("dim", false) && Settings.canDrawOverlays(this);
     }
 
-    private void toggleDim() {
-        boolean on = !dimLoading();
-        prefs.edit().putBoolean("dim", on).apply();
+    private void chooseDim() {
+        String[] names = {"Off", "Medium, 10 seconds", "Medium, 20 seconds",
+                "Strong, 10 seconds", "Strong, 20 seconds", "Strong, 30 seconds"};
+        new AlertDialog.Builder(this)
+                .setTitle("Dim the screen while an app loads")
+                .setItems(names, (d, i) -> setDim(DIM_LEVELS[i][0], DIM_LEVELS[i][1]))
+                .show();
+    }
+
+    private void setDim(int percent, int seconds) {
+        boolean on = percent > 0;
+        SharedPreferences.Editor e = prefs.edit().putBoolean("dim", on);
+        if (on) e.putInt("dimPercent", percent).putInt("dimSeconds", seconds);
+        e.apply();
         if (on && !Settings.canDrawOverlays(this)) {
             toast("Allow vSeeBox Home to display over other apps");
             open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -404,13 +418,14 @@ public final class HomeActivity extends Activity {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
-        lp.alpha = 0.75f;
+        lp.alpha = prefs.getInt("dimPercent", 80) / 100f;
         try {
             wm.addView(sheet, lp);
         } catch (RuntimeException e) {
             return;
         }
-        int seconds = Math.max(1, Math.min(20, config.optInt("dimSeconds", 6)));
+        int seconds = prefs.getInt("dimSeconds",
+                Math.max(1, Math.min(30, config.optInt("dimSeconds", 10))));
         new Handler(Looper.getMainLooper()).postDelayed(() ->
                 sheet.animate().alpha(0f).setDuration(600)
                         .withEndAction(() -> wm.removeViewImmediate(sheet)).start(),
@@ -520,7 +535,7 @@ public final class HomeActivity extends Activity {
             prefs.edit().putString("theme", dark ? "light" : "dark").apply();
             render();
         }));
-        actions.add(button(dimLoading() ? "Dim loading: on" : "Dim loading: off", this::toggleDim));
+        actions.add(button(dimLoading() ? "Dim loading: on" : "Dim loading: off", this::chooseDim));
         actions.add(button("Original home screen", this::openOriginalHome));
         actions.add(button("Set as home", this::setAsHome));
         actions.add(button("Box info", () -> {

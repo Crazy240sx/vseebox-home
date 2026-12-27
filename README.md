@@ -11,8 +11,8 @@ Status: 0.5. First test on a V6 Plus is under way.
 - **Box info** lists the model, Android version and app package names, for writing `config.json`.
 - **Memory cleanup** closes background apps on Android 13 and older. Android 14 blocks that, so there it
   shows memory use and offers the original home screen or the system app list.
-- **Dim loading** (off by default) lays a see-through dark sheet over the screen for `dimSeconds` while
-  an app starts. The apps themselves are not changed.
+- **Dim loading** (off by default) lays a see-through dark sheet over the screen while an
+  app starts. You choose how dark and for how long. The apps themselves are not changed.
 
 ## Updating boxes
 
