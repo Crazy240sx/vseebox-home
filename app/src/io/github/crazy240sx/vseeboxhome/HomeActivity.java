@@ -316,6 +316,13 @@ public final class HomeActivity extends Activity {
                 new ComponentName(best.activityInfo.packageName, best.activityInfo.name)));
     }
 
+    private boolean isHome() {
+        ResolveInfo now = getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY);
+        return now != null && getPackageName().equals(now.activityInfo.packageName);
+    }
+
     /** Asks Android to make this the home screen; falls back to the system page for it. */
     private void setAsHome() {
         if (Build.VERSION.SDK_INT >= 29) {
@@ -627,7 +634,7 @@ public final class HomeActivity extends Activity {
         tool(grid, R.drawable.ic_dim,
                 dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
         tool(grid, R.drawable.ic_original, "Original home", this::openOriginalHome);
-        tool(grid, R.drawable.ic_home, "Set as home", this::setAsHome);
+        tool(grid, R.drawable.ic_home, isHome() ? "Home: on" : "Set as home", this::setAsHome);
         tool(grid, R.drawable.ic_info, "Box info", () -> {
             showInfo = true;
             render();
