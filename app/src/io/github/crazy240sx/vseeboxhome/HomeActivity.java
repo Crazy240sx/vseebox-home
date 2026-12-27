@@ -205,9 +205,15 @@ public final class HomeActivity extends Activity {
         return list;
     }
 
-    /** Matches a config entry by package name, or by label ignoring case, spaces and punctuation. */
+    /** An entry is one or more names split by "|": package names, or parts of the label on the box. */
     private static boolean matches(String entry, App a) {
-        return entry.equals(a.component.getPackageName()) || plain(entry).equals(plain(a.label));
+        String label = plain(a.label);
+        for (String name : entry.split("\\|")) {
+            if (name.trim().equals(a.component.getPackageName())) return true;
+            String wanted = plain(name);
+            if (!wanted.isEmpty() && label.contains(wanted)) return true;
+        }
+        return false;
     }
 
     private static String plain(String s) {
