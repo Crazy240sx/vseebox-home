@@ -1,13 +1,16 @@
 # vSeeBox Home
 
 A simple dark home screen for Android TV boxes, meant for the vSeeBox V6 Plus and V5 Pro.
-Status: 0.9. First test on a V6 Plus is under way.
+Status: 1.0. Tested on a V6 Plus; not yet on a V5 Pro.
 
 - Shows only the apps listed in `config.json`, plus any you add on the box.
 - Everything else is under **All apps**. Hold OK on an app to add it to the home screen or take it off.
 - **Original home screen** opens the one that came with the box. Nothing is removed or disabled.
 - It only opens apps that are already installed. It contains no streaming apps or sources.
 
+- **Settings** opens a page with the box's own settings, light or dark mode, dimming, **Set as home** and **Box info**.
+- On the V6 Plus the Home button always opens the original screen. To start on this one, use
+  Launcher settings > Startup App there; Hot Keys can give a color button the same job.
 - **Box info** lists the model, Android version and app package names, for writing `config.json`.
 - **Memory cleanup** closes background apps on Android 13 and older. Android 14 blocks that, so there it
   opens the original home screen instead. If `memoryShortcuts` in `config.json` lists a cleanup screen

@@ -55,7 +55,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class HomeActivity extends Activity {
-    private static final int TOOLS = 8;
+    private static final int TOOLS = 4;
     private static final int GAP = 6;
     /** Percent and seconds. Android blocks clicks through a sheet darker than 80 percent. */
     private static final int[][] DIM_LEVELS = {
@@ -75,6 +75,7 @@ public final class HomeActivity extends Activity {
     private long lastCheck;
     private boolean showAll;
     private boolean showInfo;
+    private boolean showSettings;
     /** Set while this screen exists; InstallReceiver runs it when an install stops or is refused. */
     static Runnable onInstallEnded;
     private String updating; // What the update screen says, or null when it is not showing.
@@ -111,6 +112,7 @@ public final class HomeActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         showInfo = false;
+        showSettings = false;
         showAll = false; // Home button always returns to the first page.
     }
 
@@ -123,12 +125,18 @@ public final class HomeActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (showAll || showInfo || updating != null) {
+        if (updating != null) {
             updating = null;
+        } else if (showInfo) {
+            showInfo = false; // Box info was opened from the settings page.
+        } else if (showSettings) {
+            showSettings = false;
+        } else if (showAll) {
             showAll = false;
-            showInfo = false;
-            render();
+        } else {
+            return;
         }
+        render();
     }
 
     // ---- web ----
@@ -329,7 +337,8 @@ public final class HomeActivity extends Activity {
             RoleManager roles = getSystemService(RoleManager.class);
             if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
                 if (roles.isRoleHeld(RoleManager.ROLE_HOME)) {
-                    toast("This is already the home screen");
+                    toast(isHome() ? "This is already the home screen"
+                            : "Already chosen in Android, but this box still opens its own home screen");
                     return;
                 }
                 try {
@@ -563,9 +572,12 @@ public final class HomeActivity extends Activity {
             return;
         }
         // Keep the highlight where it was when the same page is drawn again.
-        String nowPage = showInfo ? "info" : showAll ? "all" : "home";
+        String nowPage = showInfo ? "info" : showSettings ? "settings" : showAll ? "all" : "home";
         View focused = getCurrentFocus();
         Object keep = nowPage.equals(page) && focused != null ? focused.getTag() : null;
+        // Coming back from a page puts the highlight on the tile that opened it.
+        if (page.equals("info") && nowPage.equals("settings")) keep = R.drawable.ic_info;
+        if (page.equals("settings") && !showInfo && !showSettings) keep = R.drawable.ic_settings;
         page = nowPage;
 
         LinearLayout body = new LinearLayout(this);
@@ -576,7 +588,8 @@ public final class HomeActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(showInfo ? "Box info" : showAll ? "All apps" : config.optString("title", "Home"), 28, text);
+        TextView title = label(showInfo ? "Box info" : showSettings ? "Settings"
+                : showAll ? "All apps" : config.optString("title", "Home"), 28, text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         TextClock clock = new TextClock(this);
@@ -591,20 +604,21 @@ public final class HomeActivity extends Activity {
             renderInfo(body, boxInfo(all, home), dark);
             return;
         }
-        List<App> shown = showAll ? all : home;
-        String hint = showAll
+        List<App> shown = showSettings ? new ArrayList<>() : showAll ? all : home;
+        String hint = showSettings ? "" : showAll
                 ? "Hold OK on an app to add it to the home screen or take it off"
                 : home.isEmpty() ? "No apps chosen yet. Open All apps and hold OK on one to add it"
                 : "";
         if (!hint.isEmpty()) body.addView(label(hint, 16, dim));
 
-        // One grid, one tile size. Three rows fill the screen; more tiles add columns, then scroll.
-        int count = shown.size() + TOOLS + (showAll ? 0 : 1);
+        // One grid, one tile size. Two or three rows fill the screen; more add columns, then scroll.
+        int count = showSettings ? 6 : shown.size() + TOOLS + (showAll ? 0 : 1);
         int columns = Math.max(4, Math.min(6, (count + 2) / 3));
+        int rows = count <= 2 * columns ? 2 : 3;
         DisplayMetrics screenSize = getResources().getDisplayMetrics();
         tileWidth = (screenSize.widthPixels - dp(96)) / columns - 2 * dp(GAP);
         tileHeight = Math.max(dp(96),
-                (screenSize.heightPixels - dp(24 + 40 + 8 + 32)) / 3 - 2 * dp(GAP));
+                (screenSize.heightPixels - dp(24 + 40 + 8 + 32)) / rows - 2 * dp(GAP));
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(columns);
         grid.setClipChildren(false);
@@ -614,39 +628,8 @@ public final class HomeActivity extends Activity {
             place(grid, tile);
             if (first == null) first = tile;
         }
-        if (!showAll) {
-            View memory = card(new MemoryRing(this, memoryUsed(), text), "Memory cleanup",
-                    this::cleanMemory);
-            memory.setTag("memory");
-            place(grid, memory);
-        }
-        View toggle = tool(grid, showAll ? R.drawable.ic_home : R.drawable.ic_apps,
-                showAll ? "Back to home" : "All apps", () -> {
-                    showAll = !showAll;
-                    render();
-                });
-        tool(grid, R.drawable.ic_settings, "Settings",
-                () -> open(new Intent(Settings.ACTION_SETTINGS)));
-        tool(grid, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
-            prefs.edit().putString("theme", dark ? "light" : "dark").apply();
-            render();
-        });
-        tool(grid, R.drawable.ic_dim,
-                dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
-        tool(grid, R.drawable.ic_original, "Original home", this::openOriginalHome);
-        tool(grid, R.drawable.ic_home, isHome() ? "Home: on" : "Set as home", this::setAsHome);
-        tool(grid, R.drawable.ic_info, "Box info", () -> {
-            showInfo = true;
-            render();
-        });
-        if (update != null) {
-            tool(grid, R.drawable.ic_update, "Install update", this::installUpdate);
-        } else {
-            tool(grid, R.drawable.ic_update, "Update", () -> {
-                toast("Checking for updates");
-                background.execute(() -> checkWeb(true));
-            });
-        }
+        View next = showSettings ? settingsTiles(grid, dark) : homeTiles(grid);
+        if (first == null) first = next;
         LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
         gridLp.topMargin = dp(8);
         body.addView(grid, gridLp);
@@ -663,7 +646,58 @@ public final class HomeActivity extends Activity {
         screen.addView(label("v" + versionName(), 13, dim), corner);
         setContentView(screen);
         View same = keep == null ? null : screen.findViewWithTag(keep);
-        (same != null ? same : first != null ? first : toggle).requestFocus();
+        (same != null ? same : first).requestFocus();
+    }
+
+    /** The tiles after the apps, on the home page and under All apps. */
+    private View homeTiles(GridLayout grid) {
+        if (!showAll) {
+            View memory = card(new MemoryRing(this, memoryUsed(), text), "Memory cleanup",
+                    this::cleanMemory);
+            memory.setTag("memory");
+            place(grid, memory);
+        }
+        View toggle = tool(grid, showAll ? R.drawable.ic_home : R.drawable.ic_apps,
+                showAll ? "Back to home" : "All apps", () -> {
+                    showAll = !showAll;
+                    render();
+                });
+        tool(grid, R.drawable.ic_settings, "Settings", () -> {
+            showSettings = true;
+            render();
+        });
+        tool(grid, R.drawable.ic_original, "Original home", this::openOriginalHome);
+        if (update != null) {
+            tool(grid, R.drawable.ic_update, "Install update", this::installUpdate);
+        } else {
+            tool(grid, R.drawable.ic_update, "Update", () -> {
+                toast("Checking for updates");
+                background.execute(() -> checkWeb(true));
+            });
+        }
+        return toggle;
+    }
+
+    private View settingsTiles(GridLayout grid, boolean dark) {
+        View box = tool(grid, R.drawable.ic_settings, "Box settings",
+                () -> open(new Intent(Settings.ACTION_SETTINGS)));
+        tool(grid, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
+            prefs.edit().putString("theme", dark ? "light" : "dark").apply();
+            render();
+        });
+        tool(grid, R.drawable.ic_dim,
+                dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
+        tool(grid, R.drawable.ic_home, isHome() ? "Home: on" : "Set as home", this::setAsHome);
+        tool(grid, R.drawable.ic_info, "Box info", () -> {
+            showInfo = true;
+            render();
+        });
+        tool(grid, R.drawable.ic_original, "Back to home", () -> {
+            showSettings = false;
+            showAll = false;
+            render();
+        });
+        return box;
     }
 
     private void renderUpdating(boolean dark) {
