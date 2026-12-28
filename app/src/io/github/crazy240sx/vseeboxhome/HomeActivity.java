@@ -361,7 +361,7 @@ public final class HomeActivity extends Activity {
                 App a = new App();
                 a.label = String.valueOf(r.loadLabel(pm)).trim();
                 a.component = new ComponentName(pkg, r.activityInfo.name);
-                a.icon = r.loadIcon(pm);
+                a.icon = Icons.load(pm, getResources(), r);
                 found.put(pkg, a);
             }
         }
