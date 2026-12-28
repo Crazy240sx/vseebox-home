@@ -69,6 +69,8 @@ public final class HomeActivity extends Activity {
     private static final long STARTUP_MS = 5 * 60 * 1000;
     /** The V5 Pro needs more than 20 seconds after power-on to get its wifi back. */
     private static final int NETWORK_WAIT_SECONDS = 90;
+    /** Opened again this soon after the start app, it was the box and not a person. */
+    private static final long REOPEN_MS = 15 * 1000;
 
     /** Saved as the start choice instead of a package name. */
     private static final String LAST_APP = "last";
@@ -111,13 +113,19 @@ public final class HomeActivity extends Activity {
         if (state == null && getIntent().getBooleanExtra("updated", false)) {
             toast("Updated to version " + versionName());
         }
-        if (state == null) startChosenApp();
+        note("created");
+        startChosenApp();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         onScreen = true;
+        if (starting != null) {
+            note("waiting");
+            if (SystemClock.elapsedRealtime() > STARTUP_MS) starting = null;
+            else waitForNetwork(NETWORK_WAIT_SECONDS);
+        }
         render();
         // A saved layout means this is an update, not a first start.
         if (starting == null && !prefs.getBoolean("welcomed", false) && !prefs.contains("config")) {
@@ -141,6 +149,8 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        note("opened again");
+        startChosenApp();
         showInfo = false;
         showSettings = false;
         showAll = false; // Home button always returns to the first page.
@@ -148,7 +158,10 @@ public final class HomeActivity extends Activity {
 
     @Override
     protected void onStop() {
-        cancelStart(); // Something else is on screen, so do not jump in front of it.
+        // Something else is on screen, so do not jump in front of it. While the box starts, that is
+        // often its own launcher for a moment, so keep the plan and go on when we are back.
+        main.removeCallbacksAndMessages(null);
+        if (starting != null) note("covered");
         super.onStop();
     }
 
@@ -163,7 +176,9 @@ public final class HomeActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (starting != null) {
-            cancelStart();
+            starting = null;
+            main.removeCallbacksAndMessages(null);
+            finishStart(0);
         } else if (updating != null) {
             updating = null;
         } else if (showInfo) {
@@ -190,22 +205,51 @@ public final class HomeActivity extends Activity {
 
     // ---- opening an app at power-on ----
 
-    /** Once per power-on, opens the chosen app on top of this screen, so leaving it lands here. */
+    /**
+     * Once per power-on, plans to open the chosen app on top of this screen, so leaving it lands
+     * here. onResume does the rest. The box's launcher may close this screen or open it again
+     * while it starts, so the plan only counts as done once the app was opened.
+     */
     private void startChosenApp() {
-        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
-        if (boot == prefs.getInt("lastBoot", -1)) return;
-        prefs.edit().putInt("lastBoot", boot).apply();
+        long now = SystemClock.elapsedRealtime();
+        if (starting != null || now > STARTUP_MS) return;
+        if (bootCount() == prefs.getInt("lastBoot", -1)) {
+            // Opened again straight after the app: the launcher put us in front of it. Try once more.
+            long opened = prefs.getLong("startedAt", 0);
+            if (opened == 0 || now - opened > REOPEN_MS || prefs.getInt("retryBoot", -1) == bootCount()) return;
+            prefs.edit().putInt("retryBoot", bootCount()).apply();
+            note("trying again");
+        }
         String pkg = prefs.getString("startApp", "");
         if (pkg.equals(LAST_APP)) pkg = prefs.getString("lastApp", "");
-        if (pkg.isEmpty() || SystemClock.elapsedRealtime() > STARTUP_MS) return;
         for (App a : installedApps()) {
             if (a.component.getPackageName().equals(pkg)) starting = a;
         }
-        if (starting != null) waitForNetwork(NETWORK_WAIT_SECONDS);
+        if (starting == null) finishStart(0);
+    }
+
+    /** Saved at once, because the launcher may stop this app right after. */
+    private void finishStart(long openedAt) {
+        prefs.edit().putInt("lastBoot", bootCount()).putLong("startedAt", openedAt).commit();
+    }
+
+    private int bootCount() {
+        return Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+    }
+
+    /** A few words per step of the last power-on, shown in Box info. */
+    private void note(String step) {
+        long seconds = SystemClock.elapsedRealtime() / 1000;
+        if (seconds * 1000 > STARTUP_MS) return;
+        String log = prefs.getInt("logBoot", -1) == bootCount() ? prefs.getString("startLog", "") : "";
+        if (log.length() > 600) return;
+        prefs.edit().putInt("logBoot", bootCount())
+                .putString("startLog", log + seconds + "s " + step + "  ").commit();
     }
 
     /** Streaming apps show an error if they open before the box is online. */
     private void waitForNetwork(int secondsLeft) {
+        main.removeCallbacksAndMessages(null);
         main.postDelayed(() -> {
             App a = starting;
             if (a == null) return;
@@ -214,13 +258,10 @@ public final class HomeActivity extends Activity {
                 return;
             }
             starting = null;
+            finishStart(SystemClock.elapsedRealtime());
+            note("opened the app");
             launch(a);
         }, 1000);
-    }
-
-    private void cancelStart() {
-        starting = null;
-        main.removeCallbacksAndMessages(null);
     }
 
     private boolean online() {
@@ -536,6 +577,7 @@ public final class HomeActivity extends Activity {
         for (ResolveInfo x : pm.queryIntentActivities(q, 0)) {
             b.append(x.activityInfo.packageName).append("  ");
         }
+        b.append("\nLast power-on: ").append(prefs.getString("startLog", ""));
         b.append("\n\n").append(openScreens()).append("\nOn the home screen:\n");
         for (App a : home) line(b, a);
         b.append("\nOther apps:\n");
