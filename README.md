@@ -23,6 +23,8 @@ Status: 1.1. Tested on a V6 Plus (Android 14) and a V5 Pro (Android 12). Updatin
 
 ## First install
 
+Simple steps to share: https://crazy240sx.github.io/vseebox-home/
+
 Copy the APK from the latest release to a USB stick and open it in the box's file manager. For a KVM that
 can mount disk images, the 1.0 release also has `vSeeBoxHome-usb.img`, a USB stick image holding the APK.
 
