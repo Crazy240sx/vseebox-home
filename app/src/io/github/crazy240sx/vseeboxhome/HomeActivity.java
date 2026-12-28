@@ -70,6 +70,9 @@ public final class HomeActivity extends Activity {
     /** The V5 Pro needs more than 20 seconds after power-on to get its wifi back. */
     private static final int NETWORK_WAIT_SECONDS = 90;
 
+    /** Saved as the start choice instead of a package name. */
+    private static final String LAST_APP = "last";
+
     private static final class App {
         String label;
         ComponentName component;
@@ -181,6 +184,7 @@ public final class HomeActivity extends Activity {
         if (boot == prefs.getInt("lastBoot", -1)) return;
         prefs.edit().putInt("lastBoot", boot).apply();
         String pkg = prefs.getString("startApp", "");
+        if (pkg.equals(LAST_APP)) pkg = prefs.getString("lastApp", "");
         if (pkg.isEmpty() || SystemClock.elapsedRealtime() > STARTUP_MS) return;
         for (App a : installedApps()) {
             if (a.component.getPackageName().equals(pkg)) starting = a;
@@ -214,23 +218,27 @@ public final class HomeActivity extends Activity {
     }
 
     private void chooseStartApp() {
-        List<App> apps = homeApps(installedApps());
-        String[] names = new String[apps.size() + 1];
-        names[0] = "Nothing, stay on this screen";
-        for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).label;
+        // The apps on the home screen first, then every other app.
+        List<App> all = installedApps();
+        List<App> apps = homeApps(all);
+        for (App a : all) if (!apps.contains(a)) apps.add(a);
+        List<String> names = new ArrayList<>();
+        names.add("Nothing, stay on this screen");
+        names.add("The last app used");
+        for (App a : apps) names.add(a.label);
         new AlertDialog.Builder(this)
                 .setTitle("Open this when the box starts")
-                .setItems(names, (d, i) -> {
-                    prefs.edit().putString("startApp", i == 0 ? ""
-                            : apps.get(i - 1).component.getPackageName()).apply();
+                .setItems(names.toArray(new String[0]), (d, i) -> {
+                    prefs.edit().putString("startApp", i == 0 ? "" : i == 1 ? LAST_APP
+                            : apps.get(i - 2).component.getPackageName()).apply();
                     render();
-                    if (i > 0) toast("Startup App on the original home screen must be vSeeBox Home");
+                    if (i > 0) toast("Startup App on the original home screen must be vSeeHome");
                 })
                 .show();
     }
-
     private String startAppLabel(List<App> all) {
         String pkg = prefs.getString("startApp", "");
+        if (pkg.equals(LAST_APP)) return "Start: last app";
         for (App a : all) if (a.component.getPackageName().equals(pkg)) return "Start: " + a.label;
         return "Start: this screen";
     }
@@ -240,9 +248,9 @@ public final class HomeActivity extends Activity {
                 .setTitle("Start the box on this screen")
                 .setMessage("1. Press Open original home below.\n"
                         + "2. Go down to the Settings row and open Launcher settings.\n"
-                        + "3. Open Startup App and choose vSeeBox Home.\n\n"
-                        + "To have Heat Live open by itself after that, come back here and use "
-                        + "Settings, then Start.\n\n"
+                        + "3. Open Startup App and choose vSeeHome.\n\n"
+                        + "To have an app open by itself after that, come back here and use Settings, "
+                        + "then Start. Pick any app, or the last one used.\n\n"
                         + "You can read this again under Settings, Setup help.")
                 .setPositiveButton("Open original home", (d, w) -> openOriginalHome())
                 .setNegativeButton("Later", null)
@@ -324,7 +332,7 @@ public final class HomeActivity extends Activity {
 
     private void installUpdate() {
         if (!getPackageManager().canRequestPackageInstalls()) {
-            toast("Allow vSeeBox Home to install apps, then press the update tile again");
+            toast("Allow vSeeHome to install apps, then press the update tile again");
             open(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + getPackageName())));
             return;
@@ -494,6 +502,9 @@ public final class HomeActivity extends Activity {
     }
 
     private void launch(App a) {
+        String pkg = a.component.getPackageName();
+        // Nobody wants the box to start on a settings page.
+        if (!pkg.endsWith(".settings")) prefs.edit().putString("lastApp", pkg).apply();
         if (dimLoading()) showDim();
         open(new Intent(Intent.ACTION_MAIN)
                 .setComponent(a.component)
@@ -623,7 +634,7 @@ public final class HomeActivity extends Activity {
         if (on) e.putInt("dimPercent", percent).putInt("dimSeconds", seconds);
         e.apply();
         if (on && !Settings.canDrawOverlays(this)) {
-            toast("Allow vSeeBox Home to display over other apps");
+            toast("Allow vSeeHome to display over other apps");
             open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + getPackageName())));
             return;
@@ -691,7 +702,7 @@ public final class HomeActivity extends Activity {
         if (updating != null) {
             renderBusy(dark, updating, Settings.canDrawOverlays(this)
                     ? "This screen closes for a moment, then comes back"
-                    : "This screen will close. Open vSeeBox Home again afterwards");
+                    : "This screen will close. Open vSeeHome again afterwards");
             return;
         }
         // Keep the highlight where it was when the same page is drawn again.
