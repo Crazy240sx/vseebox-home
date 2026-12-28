@@ -1,7 +1,7 @@
 # vSeeHome
 
 A simple dark home screen for Android TV boxes, meant for the vSeeBox V6 Plus and V5 Pro.
-Status: 1.4. Tested on a V6 Plus (Android 14) and a V5 Pro (Android 12).
+Status: 1.5. Tested on a V6 Plus (Android 14) and a V5 Pro (Android 12).
 
 - Shows only the apps listed in `config.json`, plus any you add on the box.
 - Everything else is under **All apps**. Hold OK on an app to add it to the home screen or take it off.
@@ -32,6 +32,7 @@ can mount disk images, the 1.0 release also has `vSeeBoxHome-usb.img`, a USB sti
 
 - **Layout:** edit `config.json` on `main`. Boxes check when the home screen opens, at most every hour, or when you press **Update**.
   `home` takes app names as shown on the box, or package names.
+- After each power-on the app looks for a new version once the box is online, and shows a message only if there is one.
 - **App:** build with a higher `-VersionCode`, attach the APK to a GitHub release, then set
   `versionCode`, `apk` (the release download address) and `sha256` in `version.json` on `main`.
   Pressing **Update** on a box then checks, downloads and installs in one go. Android checks the

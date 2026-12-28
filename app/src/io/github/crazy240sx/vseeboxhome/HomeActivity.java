@@ -92,6 +92,9 @@ public final class HomeActivity extends Activity {
     private String updating; // What the update screen says, or null when it is not showing.
     private App starting; // The app chosen for power-on, while we wait to open it.
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Handler checks = new Handler(Looper.getMainLooper());
+    private int retries = 3; // After power-on the first tries can fail while the box gets online.
+    private boolean onScreen;
     private String page = "";
     private int card, text, dim, accent;
     private int tileWidth, tileHeight;
@@ -114,6 +117,7 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        onScreen = true;
         render();
         // A saved layout means this is an update, not a first start.
         if (starting == null && !prefs.getBoolean("welcomed", false) && !prefs.contains("config")) {
@@ -123,8 +127,15 @@ public final class HomeActivity extends Activity {
         long now = System.currentTimeMillis();
         if (Math.abs(now - lastCheck) > CHECK_EVERY_MS) {
             lastCheck = now;
-            background.execute(() -> checkWeb(false));
+            checkWhenOnline(NETWORK_WAIT_SECONDS);
         }
+        reportUpdate();
+    }
+
+    @Override
+    protected void onPause() {
+        onScreen = false;
+        super.onPause();
     }
 
     @Override
@@ -144,6 +155,7 @@ public final class HomeActivity extends Activity {
     @Override
     protected void onDestroy() {
         onInstallEnded = null;
+        checks.removeCallbacksAndMessages(null);
         background.shutdownNow();
         super.onDestroy();
     }
@@ -283,6 +295,31 @@ public final class HomeActivity extends Activity {
         return o;
     }
 
+    private void checkWhenOnline(int secondsLeft) {
+        checks.removeCallbacksAndMessages(null);
+        if (secondsLeft <= 0 || online()) {
+            background.execute(() -> checkWeb(false));
+        } else {
+            checks.postDelayed(() -> checkWhenOnline(secondsLeft - 1), 1000);
+        }
+    }
+
+    /** Says once per power-on that a new version is out. Never interrupts another app. */
+    private void reportUpdate() {
+        if (update == null || !onScreen || starting != null || updating != null) return;
+        String report = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0)
+                + ":" + update.optInt("versionCode");
+        if (report.equals(prefs.getString("reported", ""))) return;
+        prefs.edit().putString("reported", report).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("vSeeHome " + update.optString("versionName") + " is available")
+                .setMessage("This box has version " + versionName()
+                        + ". You can also install it later with the Install update tile.")
+                .setPositiveButton("Install now", (d, w) -> installUpdate())
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
     private void checkWeb(boolean manual) {
         boolean layoutOk = false;
         boolean versionOk = false;
@@ -305,14 +342,23 @@ public final class HomeActivity extends Activity {
             if (v.getInt("versionCode") > mine) {
                 runOnUiThread(() -> {
                     update = v;
-                    if (manual) installUpdate();
-                    else render();
+                    if (manual) {
+                        installUpdate();
+                    } else {
+                        render();
+                        reportUpdate();
+                    }
                 });
                 return;
             }
             versionOk = true;
         } catch (Exception ignored) {
-            // Try again at the next check.
+            // Tried again below.
+        }
+        if (!manual && !versionOk) {
+            runOnUiThread(() -> {
+                if (retries-- > 0) checks.postDelayed(() -> checkWhenOnline(0), 60 * 1000);
+            });
         }
         if (manual) {
             String result = !versionOk ? "Could not check for a new version. Try again in a minute"
@@ -505,6 +551,7 @@ public final class HomeActivity extends Activity {
         String pkg = a.component.getPackageName();
         // Nobody wants the box to start on a settings page.
         if (!pkg.endsWith(".settings")) prefs.edit().putString("lastApp", pkg).apply();
+        onScreen = false; // An update message must not land on top of the app.
         if (dimLoading()) showDim();
         open(new Intent(Intent.ACTION_MAIN)
                 .setComponent(a.component)
