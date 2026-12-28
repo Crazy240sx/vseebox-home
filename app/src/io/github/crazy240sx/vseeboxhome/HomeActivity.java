@@ -67,7 +67,8 @@ public final class HomeActivity extends Activity {
     private static final long CHECK_EVERY_MS = 60 * 60 * 1000;
     /** Opened later than this after power-on, the home screen is what the person asked for. */
     private static final long STARTUP_MS = 5 * 60 * 1000;
-    private static final int NETWORK_WAIT_SECONDS = 20;
+    /** The V5 Pro needs more than 20 seconds after power-on to get its wifi back. */
+    private static final int NETWORK_WAIT_SECONDS = 90;
 
     private static final class App {
         String label;
