@@ -22,8 +22,11 @@ function Publish-Commit($text) {
 $file = "vseebox-home-$VersionName.apk"
 $apk = "$PSScriptRoot\build\$file"
 $sha = (Get-FileHash $apk).Hash.ToLower()
+# The same file under a name that never changes, for releases/latest/download/vSeeBoxHome.apk
+$fixed = "$PSScriptRoot\build\vSeeBoxHome.apk"
+Copy-Item $apk $fixed
 Publish-Commit $Message
-& $gh release create "v$VersionName" $apk -R $repo --target main --title $VersionName --notes $Notes; Assert-Exit 'release'
+& $gh release create "v$VersionName" $apk $fixed -R $repo --target main --title $VersionName --notes $Notes; Assert-Exit 'release'
 $url = "https://github.com/$repo/releases/download/v$VersionName/$file"
 $check = "$PSScriptRoot\build\check.apk"
 curl.exe -sSL --fail --max-time 40 -o $check $url; Assert-Exit 'download'

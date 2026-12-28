@@ -17,14 +17,18 @@ import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -61,6 +65,9 @@ public final class HomeActivity extends Activity {
     private static final int[][] DIM_LEVELS = {
             {0, 0}, {75, 6}, {50, 10}, {50, 20}, {80, 10}, {80, 20}, {80, 30}};
     private static final long CHECK_EVERY_MS = 60 * 60 * 1000;
+    /** Opened later than this after power-on, the home screen is what the person asked for. */
+    private static final long STARTUP_MS = 5 * 60 * 1000;
+    private static final int NETWORK_WAIT_SECONDS = 20;
 
     private static final class App {
         String label;
@@ -79,6 +86,8 @@ public final class HomeActivity extends Activity {
     /** Set while this screen exists; InstallReceiver runs it when an install stops or is refused. */
     static Runnable onInstallEnded;
     private String updating; // What the update screen says, or null when it is not showing.
+    private App starting; // The app chosen for power-on, while we wait to open it.
+    private final Handler main = new Handler(Looper.getMainLooper());
     private String page = "";
     private int card, text, dim, accent;
     private int tileWidth, tileHeight;
@@ -95,12 +104,18 @@ public final class HomeActivity extends Activity {
         if (state == null && getIntent().getBooleanExtra("updated", false)) {
             toast("Updated to version " + versionName());
         }
+        if (state == null) startChosenApp();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         render();
+        // A saved layout means this is an update, not a first start.
+        if (starting == null && !prefs.getBoolean("welcomed", false) && !prefs.contains("config")) {
+            prefs.edit().putBoolean("welcomed", true).apply();
+            showSetupHelp();
+        }
         long now = System.currentTimeMillis();
         if (Math.abs(now - lastCheck) > CHECK_EVERY_MS) {
             lastCheck = now;
@@ -117,6 +132,12 @@ public final class HomeActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        cancelStart(); // Something else is on screen, so do not jump in front of it.
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         onInstallEnded = null;
         background.shutdownNow();
@@ -125,7 +146,9 @@ public final class HomeActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (updating != null) {
+        if (starting != null) {
+            cancelStart();
+        } else if (updating != null) {
             updating = null;
         } else if (showInfo) {
             showInfo = false; // Box info was opened from the settings page.
@@ -137,6 +160,92 @@ public final class HomeActivity extends Activity {
             return;
         }
         render();
+    }
+
+    /** Keyboards have Esc instead of Back. */
+    @Override
+    public boolean onKeyUp(int key, KeyEvent event) {
+        if (key == KeyEvent.KEYCODE_ESCAPE) {
+            onBackPressed();
+            return true;
+        }
+        return super.onKeyUp(key, event);
+    }
+
+    // ---- opening an app at power-on ----
+
+    /** Once per power-on, opens the chosen app on top of this screen, so leaving it lands here. */
+    private void startChosenApp() {
+        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        if (boot == prefs.getInt("lastBoot", -1)) return;
+        prefs.edit().putInt("lastBoot", boot).apply();
+        String pkg = prefs.getString("startApp", "");
+        if (pkg.isEmpty() || SystemClock.elapsedRealtime() > STARTUP_MS) return;
+        for (App a : installedApps()) {
+            if (a.component.getPackageName().equals(pkg)) starting = a;
+        }
+        if (starting != null) waitForNetwork(NETWORK_WAIT_SECONDS);
+    }
+
+    /** Streaming apps show an error if they open before the box is online. */
+    private void waitForNetwork(int secondsLeft) {
+        main.postDelayed(() -> {
+            App a = starting;
+            if (a == null) return;
+            if (secondsLeft > 0 && !online()) {
+                waitForNetwork(secondsLeft - 1);
+                return;
+            }
+            starting = null;
+            launch(a);
+        }, 1000);
+    }
+
+    private void cancelStart() {
+        starting = null;
+        main.removeCallbacksAndMessages(null);
+    }
+
+    private boolean online() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        NetworkCapabilities c = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private void chooseStartApp() {
+        List<App> apps = homeApps(installedApps());
+        String[] names = new String[apps.size() + 1];
+        names[0] = "Nothing, stay on this screen";
+        for (int i = 0; i < apps.size(); i++) names[i + 1] = apps.get(i).label;
+        new AlertDialog.Builder(this)
+                .setTitle("Open this when the box starts")
+                .setItems(names, (d, i) -> {
+                    prefs.edit().putString("startApp", i == 0 ? ""
+                            : apps.get(i - 1).component.getPackageName()).apply();
+                    render();
+                    if (i > 0) toast("Startup App on the original home screen must be vSeeBox Home");
+                })
+                .show();
+    }
+
+    private String startAppLabel(List<App> all) {
+        String pkg = prefs.getString("startApp", "");
+        for (App a : all) if (a.component.getPackageName().equals(pkg)) return "Start: " + a.label;
+        return "Start: this screen";
+    }
+
+    private void showSetupHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("Start the box on this screen")
+                .setMessage("1. Press Open original home below.\n"
+                        + "2. Go down to the Settings row and open Launcher settings.\n"
+                        + "3. Open Startup App and choose vSeeBox Home.\n\n"
+                        + "To have Heat Live open by itself after that, come back here and use "
+                        + "Settings, then Start.\n\n"
+                        + "You can read this again under Settings, Setup help.")
+                .setPositiveButton("Open original home", (d, w) -> openOriginalHome())
+                .setNegativeButton("Later", null)
+                .show();
     }
 
     // ---- web ----
@@ -383,6 +492,13 @@ public final class HomeActivity extends Activity {
         b.append(a.label).append("  =  ").append(a.component.getPackageName()).append("\n");
     }
 
+    private void launch(App a) {
+        if (dimLoading()) showDim();
+        open(new Intent(Intent.ACTION_MAIN)
+                .setComponent(a.component)
+                .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+    }
+
     private void open(Intent i) {
         try {
             startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -567,8 +683,14 @@ public final class HomeActivity extends Activity {
         text = Color.parseColor(dark ? "#F2F5FA" : "#141821");
         dim = Color.parseColor(dark ? "#9AA5B8" : "#56607A");
         accent = Color.parseColor(dark ? "#5B9DFF" : "#1F5FD0");
+        if (starting != null) {
+            renderBusy(dark, "Opening " + starting.label, "Press Back to stay on this screen");
+            return;
+        }
         if (updating != null) {
-            renderUpdating(dark);
+            renderBusy(dark, updating, Settings.canDrawOverlays(this)
+                    ? "This screen closes for a moment, then comes back"
+                    : "This screen will close. Open vSeeBox Home again afterwards");
             return;
         }
         // Keep the highlight where it was when the same page is drawn again.
@@ -612,7 +734,7 @@ public final class HomeActivity extends Activity {
         if (!hint.isEmpty()) body.addView(label(hint, 16, dim));
 
         // One grid, one tile size. Two or three rows fill the screen; more add columns, then scroll.
-        int count = showSettings ? 6 : shown.size() + TOOLS + (showAll ? 0 : 1);
+        int count = showSettings ? 8 : shown.size() + TOOLS + (showAll ? 0 : 1);
         int columns = Math.max(4, Math.min(6, (count + 2) / 3));
         int rows = count <= 2 * columns ? 2 : 3;
         DisplayMetrics screenSize = getResources().getDisplayMetrics();
@@ -628,7 +750,7 @@ public final class HomeActivity extends Activity {
             place(grid, tile);
             if (first == null) first = tile;
         }
-        View next = showSettings ? settingsTiles(grid, dark) : homeTiles(grid);
+        View next = showSettings ? settingsTiles(grid, dark, all) : homeTiles(grid);
         if (first == null) first = next;
         LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
         gridLp.topMargin = dp(8);
@@ -678,7 +800,7 @@ public final class HomeActivity extends Activity {
         return toggle;
     }
 
-    private View settingsTiles(GridLayout grid, boolean dark) {
+    private View settingsTiles(GridLayout grid, boolean dark, List<App> all) {
         View box = tool(grid, R.drawable.ic_settings, "Box settings",
                 () -> open(new Intent(Settings.ACTION_SETTINGS)));
         tool(grid, R.drawable.ic_theme, dark ? "Light mode" : "Dark mode", () -> {
@@ -688,6 +810,8 @@ public final class HomeActivity extends Activity {
         tool(grid, R.drawable.ic_dim,
                 dimLoading() ? "Dim: " + dimSeconds() + " sec" : "Dim: off", this::chooseDim);
         tool(grid, R.drawable.ic_home, isHome() ? "Home: on" : "Set as home", this::setAsHome);
+        tool(grid, R.drawable.ic_start, startAppLabel(all), this::chooseStartApp);
+        tool(grid, R.drawable.ic_help, "Setup help", this::showSetupHelp);
         tool(grid, R.drawable.ic_info, "Box info", () -> {
             showInfo = true;
             render();
@@ -700,7 +824,7 @@ public final class HomeActivity extends Activity {
         return box;
     }
 
-    private void renderUpdating(boolean dark) {
+    private void renderBusy(boolean dark, String heading, String detail) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -708,13 +832,11 @@ public final class HomeActivity extends Activity {
         ProgressBar spinner = new ProgressBar(this);
         spinner.setIndeterminateTintList(ColorStateList.valueOf(accent));
         box.addView(spinner, new LinearLayout.LayoutParams(dp(64), dp(64)));
-        TextView title = label(updating, 24, text);
+        TextView title = label(heading, 24, text);
         title.setPadding(0, dp(20), 0, dp(8));
         title.setGravity(Gravity.CENTER);
         box.addView(title);
-        boolean returns = Settings.canDrawOverlays(this);
-        TextView note = label(returns ? "This screen closes for a moment, then comes back"
-                : "This screen will close. Open vSeeBox Home again afterwards", 16, dim);
+        TextView note = label(detail, 16, dim);
         note.setGravity(Gravity.CENTER);
         box.addView(note);
         setContentView(box);
@@ -738,12 +860,7 @@ public final class HomeActivity extends Activity {
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(a.icon);
         String name = showAll && onHome ? a.label + " \u2713" : a.label;
-        View v = card(icon, name, () -> {
-            if (dimLoading()) showDim();
-            open(new Intent(Intent.ACTION_MAIN)
-                    .setComponent(a.component)
-                    .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
-        });
+        View v = card(icon, name, () -> launch(a));
         v.setTag(a.component.getPackageName());
         v.setOnLongClickListener(x -> {
             toggleOnHome(a, onHome);

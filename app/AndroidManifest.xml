@@ -3,6 +3,8 @@
     package="io.github.crazy240sx.vseeboxhome">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Waits for the box to be online before opening the app chosen for power-on. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only used when you press the update tile. From Android 12 the second one lets this app
          update itself without another confirmation; Android still checks the signature. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
