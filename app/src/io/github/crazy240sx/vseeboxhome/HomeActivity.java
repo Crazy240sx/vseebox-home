@@ -71,6 +71,9 @@ public final class HomeActivity extends Activity {
     private static final int NETWORK_WAIT_SECONDS = 90;
     /** Opened again this soon after the start app, it was the box and not a person. */
     private static final long REOPEN_MS = 15 * 1000;
+    private static final int MAX_REOPENS = 2;
+    /** The box's launcher moves screens around while it starts, so stay on screen this long first. */
+    private static final int SETTLE_SECONDS = 3;
 
     /** Saved as the start choice instead of a package name. */
     private static final String LAST_APP = "last";
@@ -114,13 +117,13 @@ public final class HomeActivity extends Activity {
             toast("Updated to version " + versionName());
         }
         note("created");
-        startChosenApp();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         onScreen = true;
+        startChosenApp();
         if (starting != null) {
             note("waiting");
             if (SystemClock.elapsedRealtime() > STARTUP_MS) starting = null;
@@ -150,7 +153,6 @@ public final class HomeActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         note("opened again");
-        startChosenApp();
         showInfo = false;
         showSettings = false;
         showAll = false; // Home button always returns to the first page.
@@ -207,18 +209,19 @@ public final class HomeActivity extends Activity {
 
     /**
      * Once per power-on, plans to open the chosen app on top of this screen, so leaving it lands
-     * here. onResume does the rest. The box's launcher may close this screen or open it again
-     * while it starts, so the plan only counts as done once the app was opened.
+     * here. Called whenever this screen appears, because the box's launcher may close it, open it
+     * again or bring it back while it starts. The plan is only done once the app stays open.
      */
     private void startChosenApp() {
         long now = SystemClock.elapsedRealtime();
         if (starting != null || now > STARTUP_MS) return;
         if (bootCount() == prefs.getInt("lastBoot", -1)) {
-            // Opened again straight after the app: the launcher put us in front of it. Try once more.
+            // Back straight after opening the app: the launcher put us in front of it. Try again.
             long opened = prefs.getLong("startedAt", 0);
-            if (opened == 0 || now - opened > REOPEN_MS || prefs.getInt("retryBoot", -1) == bootCount()) return;
-            prefs.edit().putInt("retryBoot", bootCount()).apply();
-            note("trying again");
+            int reopens = prefs.getInt("reopenBoot", -1) == bootCount() ? prefs.getInt("reopens", 0) : 0;
+            if (opened == 0 || now - opened > REOPEN_MS || reopens >= MAX_REOPENS) return;
+            prefs.edit().putInt("reopenBoot", bootCount()).putInt("reopens", reopens + 1).apply();
+            note("back too soon");
         }
         String pkg = prefs.getString("startApp", "");
         if (pkg.equals(LAST_APP)) pkg = prefs.getString("lastApp", "");
@@ -253,7 +256,8 @@ public final class HomeActivity extends Activity {
         main.postDelayed(() -> {
             App a = starting;
             if (a == null) return;
-            if (secondsLeft > 0 && !online()) {
+            boolean settled = NETWORK_WAIT_SECONDS - secondsLeft >= SETTLE_SECONDS - 1;
+            if (secondsLeft > 0 && !(settled && online())) {
                 waitForNetwork(secondsLeft - 1);
                 return;
             }
