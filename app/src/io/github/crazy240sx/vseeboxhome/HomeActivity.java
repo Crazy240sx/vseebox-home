@@ -130,11 +130,6 @@ public final class HomeActivity extends Activity {
             else waitForNetwork(NETWORK_WAIT_SECONDS);
         }
         render();
-        // A saved layout means this is an update, not a first start.
-        if (starting == null && !prefs.getBoolean("welcomed", false) && !prefs.contains("config")) {
-            prefs.edit().putBoolean("welcomed", true).apply();
-            showSetupHelp();
-        }
         long now = System.currentTimeMillis();
         if (Math.abs(now - lastCheck) > CHECK_EVERY_MS) {
             lastCheck = now;
@@ -307,10 +302,9 @@ public final class HomeActivity extends Activity {
                         + "2. Go down to the Settings row and open Launcher settings.\n"
                         + "3. Open Startup App and choose vSeeHome.\n\n"
                         + "To have an app open by itself after that, come back here and use Settings, "
-                        + "then Start. Pick any app, or the last one used.\n\n"
-                        + "You can read this again under Settings, Setup help.")
+                        + "then Start. Pick any app, or the last one used.")
                 .setPositiveButton("Open original home", (d, w) -> openOriginalHome())
-                .setNegativeButton("Later", null)
+                .setNegativeButton("Close", null)
                 .show();
     }
 
