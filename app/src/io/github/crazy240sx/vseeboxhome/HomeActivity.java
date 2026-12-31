@@ -98,8 +98,10 @@ public final class HomeActivity extends Activity {
     private App starting; // The app chosen for power-on, while we wait to open it.
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler checks = new Handler(Looper.getMainLooper());
+    private final Handler permission = new Handler(Looper.getMainLooper());
     private int retries = 3; // After power-on the first tries can fail while the box gets online.
     private boolean onScreen;
+    private boolean updateOnReturn; // Go on with the update when the permission page closes.
     private String page = "";
     private int card, text, dim, accent;
     private int tileWidth, tileHeight;
@@ -130,6 +132,10 @@ public final class HomeActivity extends Activity {
             else waitForNetwork(NETWORK_WAIT_SECONDS);
         }
         render();
+        if (updateOnReturn) {
+            updateOnReturn = false;
+            if (update != null) installUpdate();
+        }
         long now = System.currentTimeMillis();
         if (Math.abs(now - lastCheck) > CHECK_EVERY_MS) {
             lastCheck = now;
@@ -166,6 +172,7 @@ public final class HomeActivity extends Activity {
     protected void onDestroy() {
         onInstallEnded = null;
         checks.removeCallbacksAndMessages(null);
+        permission.removeCallbacksAndMessages(null);
         background.shutdownNow();
         super.onDestroy();
     }
@@ -422,7 +429,7 @@ public final class HomeActivity extends Activity {
                     Uri.parse("package:" + getPackageName())));
             return;
         }
-        if (updating != null) return;
+        if (updating != null || offerToComeBack()) return;
         JSONObject v = update;
         updating = "Updating to version " + v.optString("versionName");
         prefs.edit().putLong("updateStarted", System.currentTimeMillis()).commit();
@@ -438,6 +445,40 @@ public final class HomeActivity extends Activity {
                 });
             }
         });
+    }
+
+    /**
+     * Android closes this app to update it and only lets it open itself again with this permission.
+     * Asked once, at the first update; the update goes on whatever the answer is.
+     */
+    private boolean offerToComeBack() {
+        Intent page = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        if (Settings.canDrawOverlays(this) || prefs.getBoolean("offeredComeBack", false)
+                || page.resolveActivity(getPackageManager()) == null) return false;
+        prefs.edit().putBoolean("offeredComeBack", true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("Come back here after updates?")
+                .setMessage("Android closes vSeeHome to update it. To let it open again by itself, press "
+                        + "Allow and turn on vSeeHome at the end of the list. The update then starts.")
+                .setPositiveButton("Allow", (d, w) -> {
+                    updateOnReturn = true;
+                    open(page);
+                    returnWhenAllowed(300);
+                })
+                .setNegativeButton("Skip", (d, w) -> installUpdate())
+                .show();
+        return true;
+    }
+
+    /** Leaves the permission page as soon as the switch is on, so nobody has to find the way back. */
+    private void returnWhenAllowed(int secondsLeft) {
+        permission.removeCallbacksAndMessages(null);
+        permission.postDelayed(() -> {
+            if (!updateOnReturn || secondsLeft <= 0) return;
+            if (Settings.canDrawOverlays(this)) open(new Intent(this, HomeActivity.class));
+            else returnWhenAllowed(secondsLeft - 1);
+        }, 1000);
     }
 
     // ---- apps ----
